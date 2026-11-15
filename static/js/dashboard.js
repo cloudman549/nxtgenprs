@@ -603,6 +603,195 @@
     return w;
   }
 
+  // Typo fix: name/age/gender ko ticket cancel kiye bina correct karo.
+  var EDIT_SEX = [["M", "M"], ["F", "F"], ["T", "T"]];
+  var EDIT_BERTH = [["LB", "LB"], ["MB", "MB"], ["UB", "UB"], ["SL", "SL"], ["SU", "SU"], ["NB", "No Berth"]];
+  var EDIT_FOOD = ["No Food", "Veg", "Non-Veg"];
+
+  function editSelect(options, value) {
+    var sel = document.createElement("select");
+    options.forEach(function (opt) {
+      var val = Array.isArray(opt) ? opt[0] : opt;
+      var label = Array.isArray(opt) ? opt[1] : opt;
+      var o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      sel.appendChild(o);
+    });
+    if (value != null && value !== "") {
+      var found = false;
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === value) { found = true; break; }
+      }
+      if (found) sel.value = value;
+    }
+    return sel;
+  }
+
+  function ticketPayload(t, passengers) {
+    return {
+      t_name: t.t_name || "",
+      src: t.src || "",
+      dst: t.dst || "",
+      train: t.train || "",
+      cls: t.cls || "SL",
+      alt_cls: t.alt_cls || "",
+      date: t.date || "",
+      boarding: t.boarding || "",
+      mobile: t.mobile || "",
+      alt_mobile: t.alt_mobile || "",
+      slot_id: t.slot_id || "",
+      pay: t.pay || "",
+      pay_mode: t.pay_mode || "",
+      total: t.total || "",
+      adv_amount: t.adv_amount || "",
+      desc: t.desc || "",
+      passengers: passengers || [],
+      quota: t.quota || "GN",
+      train_type: t.train_type || "",
+      confirm_only: t.confirm_only !== false,
+      skip_food: !!t.skip_food,
+      starred: !!t.starred,
+      pt_limit: t.pt_limit || "0",
+      avail: t.avail_info || null
+    };
+  }
+
+  function startPassengerEdit(t, num, wrap, paxBar) {
+    if (!wrap) return;
+    if (paxBar) paxBar.classList.add("hidden");
+    wrap.innerHTML = "";
+
+    var table = document.createElement("table");
+    table.className = "pass-table";
+    var thead = document.createElement("thead");
+    thead.innerHTML = "<tr><th>#</th><th>Name</th><th>Age</th><th>Sex</th><th>Berth</th></tr>";
+    table.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    table.appendChild(tbody);
+
+    var source = (t.passengers || []).slice();
+    if (!source.length) source = [{ name: "", age: "", gender: "M", berth: "LB", food: "No Food" }];
+    source.forEach(function (p, i) {
+      var tr = document.createElement("tr");
+      var no = document.createElement("td");
+      no.className = "pass-no";
+      no.textContent = i + 1;
+      tr.appendChild(no);
+
+      var nameTd = document.createElement("td");
+      var name = document.createElement("input");
+      name.type = "text";
+      name.className = "p-name";
+      name.value = p.name || "";
+      name.maxLength = 80;
+      name.autocapitalize = "characters";
+      name.autocorrect = "off";
+      nameTd.appendChild(name);
+      tr.appendChild(nameTd);
+
+      var ageTd = document.createElement("td");
+      var age = document.createElement("input");
+      age.type = "text";
+      age.className = "p-age";
+      age.value = p.age || "";
+      age.maxLength = 3;
+      age.inputMode = "numeric";
+      ageTd.appendChild(age);
+      tr.appendChild(ageTd);
+
+      var sexTd = document.createElement("td");
+      var sex = editSelect(EDIT_SEX, p.gender || "M");
+      sex.className = "p-gender";
+      sexTd.appendChild(sex);
+      tr.appendChild(sexTd);
+
+      var berthTd = document.createElement("td");
+      var berth = editSelect(EDIT_BERTH, p.berth || "LB");
+      berth.className = "p-berth";
+      berthTd.appendChild(berth);
+      tr.appendChild(berthTd);
+
+      tr.setAttribute("data-food", p.food || "No Food");
+      tbody.appendChild(tr);
+    });
+
+    var scroll = document.createElement("div");
+    scroll.className = "table-scroll";
+    scroll.appendChild(table);
+    wrap.appendChild(scroll);
+
+    var msg = document.createElement("div");
+    msg.className = "due-msg";
+
+    var actions = document.createElement("div");
+    actions.className = "due-actions pax-edit-actions";
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn btn-primary btn-sm";
+    save.textContent = "Save Passenger Details";
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn btn-ghost btn-sm";
+    cancel.textContent = "Cancel";
+    actions.appendChild(save);
+    actions.appendChild(cancel);
+    actions.appendChild(msg);
+    wrap.appendChild(actions);
+
+    cancel.addEventListener("click", function () { openOrderDetail(t, num); });
+
+    save.addEventListener("click", function () {
+      var rows = tbody.querySelectorAll("tr");
+      var out = [];
+      var err = "";
+      rows.forEach(function (tr) {
+        var name = tr.querySelector(".p-name").value.trim().toUpperCase();
+        if (!name) return;
+        var age = tr.querySelector(".p-age").value.replace(/\D/g, "").slice(0, 3);
+        var gender = tr.querySelector(".p-gender").value || "M";
+        if (!age || Number(age) < 1 || Number(age) > 120) {
+          if (!err) err = "Har passenger ka sahi age (1-120) bharo.";
+          return;
+        }
+        out.push({
+          name: name,
+          age: age,
+          gender: gender,
+          food: tr.getAttribute("data-food") || "No Food",
+          berth: tr.querySelector(".p-berth").value || "LB"
+        });
+      });
+      if (err) { msg.textContent = err; return; }
+      if (!out.length) { msg.textContent = "Kam se kam ek passenger ka naam bharo."; return; }
+
+      save.disabled = true;
+      save.textContent = "Saving...";
+      msg.textContent = "";
+      fetch("/api/tickets/" + encodeURIComponent(t.id), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify(ticketPayload(t, out))
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (!data.success) throw new Error((data && data.error) || "Passenger details update nahi hui.");
+          var updated = data.ticket || t;
+          for (var i = 0; i < allTickets.length; i++) {
+            if (String(allTickets[i].id) === String(updated.id)) { allTickets[i] = updated; break; }
+          }
+          toast("Passenger details update ho gayi \u2014 ticket cancel nahi hui.", "ok");
+          openOrderDetail(updated, num);
+          loadOrders();
+        })
+        .catch(function (ex) {
+          msg.textContent = (ex && ex.message) || "Update nahi hua.";
+          save.disabled = false;
+          save.textContent = "Save Passenger Details";
+        });
+    });
+  }
+
   function openOrderDetail(t, num) {
     var body = document.getElementById("orderModalBody");
     var title = document.getElementById("orderModalTitle");
@@ -635,6 +824,22 @@
     table.appendChild(tbody);
     wrap.appendChild(table);
     body.appendChild(wrap);
+
+    var paxBar = document.createElement("div");
+    paxBar.className = "pax-edit-bar";
+    var paxHint = document.createElement("span");
+    paxHint.className = "pax-edit-hint";
+    paxHint.textContent = "Naam, age ya gender galat ho gaya? Ticket cancel karne ki zaroorat nahi \u2014 yahin correct karein.";
+    var paxEditBtn = document.createElement("button");
+    paxEditBtn.type = "button";
+    paxEditBtn.className = "btn btn-ghost btn-sm";
+    paxEditBtn.textContent = "Edit Passenger";
+    paxEditBtn.addEventListener("click", function () {
+      startPassengerEdit(t, num, wrap, paxBar);
+    });
+    paxBar.appendChild(paxHint);
+    paxBar.appendChild(paxEditBtn);
+    body.appendChild(paxBar);
 
     var grid1 = document.createElement("div");
     grid1.className = "pop-grid";
@@ -971,6 +1176,45 @@
         .finally(function () {
           downloadOrderPdfBtn.disabled = false;
           downloadOrderPdfBtn.textContent = "Download Order PDF";
+        });
+    });
+  }
+
+  // ---------------- Download Order List (train no. + class wise) ----------------
+  var downloadOrderListBtn = document.getElementById("downloadOrderListBtn");
+  if (downloadOrderListBtn) {
+    downloadOrderListBtn.addEventListener("click", function () {
+      var todayIso = localIso(new Date());
+      var jd = orderJourneyDate ? orderJourneyDate.value : "";
+      var label = jd || (orderDateMode === "today" ? todayIso
+        : (orderDateMode === "custom" && orderCustomDate.value ? orderCustomDate.value : "All Days"));
+      var ids = allTickets.filter(orderFilterPass).map(function (t) { return t.id; });
+      if (!ids.length) { toast("Filter se koi order nahi mila.", "err"); return; }
+      downloadOrderListBtn.disabled = true;
+      downloadOrderListBtn.textContent = "PDF ban raha hai...";
+      fetch("/api/tickets/export-list", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ ids: ids, label: label })
+      })
+        .then(function (r) {
+          if (!r.ok) return r.json().then(function (d) { throw new Error((d && d.error) || "PDF nahi bani."); });
+          return r.blob();
+        })
+        .then(function (blob) {
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement("a");
+          a.href = url;
+          a.download = "Order-List-" + label.replace(/[\\/]/g, "-") + ".pdf";
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 1200);
+          toast("Order List PDF download ho gayi.", "ok");
+        })
+        .catch(function (err) { toast(err.message || "PDF nahi bani.", "err"); })
+        .finally(function () {
+          downloadOrderListBtn.disabled = false;
+          downloadOrderListBtn.textContent = "Download Order List";
         });
     });
   }
