@@ -3456,44 +3456,31 @@ def _build_orders_list_pdf(docs, label=""):
                            textColor=colors.HexColor("#0f172a"))
     paxCE = ParagraphStyle("olPC", fontName=_FONT_NORMAL, fontSize=7, leading=8.6,
                            textColor=colors.HexColor("#334155"), alignment=1)
-    mobS = ParagraphStyle("olMB", fontName=_FONT_NORMAL, fontSize=6.8, leading=8.4,
-                          textColor=colors.HexColor("#475569"))
     footS = ParagraphStyle("olFT", fontName=_FONT_BOLD, fontSize=6.8, leading=8.4,
                            textColor=colors.HexColor("#334155"))
     emptyS = ParagraphStyle("olEM", fontName=_FONT_ITALIC, fontSize=7.2, leading=9,
                             textColor=colors.HexColor("#64748b"))
+    cardFromS = ParagraphStyle("olCF", fontName=_FONT_BOLD, fontSize=8.4, leading=10,
+                               textColor=colors.HexColor("#0f172a"))
+    cardMetaS = ParagraphStyle("olCM", fontName=_FONT_NORMAL, fontSize=7.2, leading=13,
+                               textColor=colors.HexColor("#334155"))
 
     story = []
     for (train, cls), group_docs in groups.items():
         dates = []
-        srcs = []
-        dsts = []
-        group_pax = 0
         for d in group_docs:
             jd = _jdate(d.get("date"))
             if jd and jd != "-" and jd not in dates:
                 dates.append(jd)
-            s = str(d.get("src") or "").strip()
-            if s and s not in srcs:
-                srcs.append(s)
-            t = str(d.get("dst") or "").strip()
-            if t and t not in dsts:
-                dsts.append(t)
-            group_pax += len(d.get("passengers") or [])
 
-        from_txt = _pdf_esc(" / ".join(_stn(s) for s in srcs)) if srcs else "-"
-        to_txt = _pdf_esc(" / ".join(_stn(s) for s in dsts)) if dsts else "-"
         date_txt = (_pdf_esc(", ".join(dates[:4])) + (" ..." if len(dates) > 4 else "")
                     if dates else "-")
 
-        head_line = (
-            from_txt + " to " + to_txt
-            + " &nbsp;&nbsp;&nbsp; " + _pdf_esc(train.split("-")[0].strip() or train)
-            + " &nbsp;&nbsp;&nbsp; <font color='#dc2626' size='15'><b>"
-            + _pdf_esc(cls) + "</b></font>"
-            + " &nbsp;&nbsp;&nbsp; " + date_txt
-            + " &nbsp;&nbsp;&nbsp; PAX-" + str(group_pax)
-        )
+        t_num = train.split("-")[0].strip() or train
+        t_name = train.split("-", 1)[1].strip() if "-" in train else ""
+        train_txt = _pdf_esc(t_num) + ((" &nbsp;&nbsp; " + _pdf_esc(t_name)) if t_name else "")
+
+        head_line = train_txt + " &nbsp;&nbsp;&nbsp;&nbsp; " + date_txt
 
         head_tbl = Table(
             [[Paragraph(head_line, gH)]],
@@ -3532,9 +3519,15 @@ def _build_orders_list_pdf(docs, label=""):
             name_w = max(inner_w - serial_w - age_w - sex_w - berth_w, 70)
 
             mob = str(d.get("mobile") or "").strip()
+            from_line = _pdf_esc(_stn(d.get("src"))) + " to " + _pdf_esc(_stn(d.get("dst")))
+            meta_line = (
+                "<font color='#dc2626'>Class:</font> "
+                "<font color='#dc2626' size='11'><b>" + _pdf_esc(cls) + "</b></font>"
+                " &nbsp;&nbsp; Mob: " + (_pdf_esc(mob) if mob else "-")
+            )
             rows = [
-                [Paragraph("Mob: " + (_pdf_esc(mob) if mob else "-"), mobS)]
-                + [""] * 4,
+                [Paragraph(from_line, cardFromS)] + [""] * 4,
+                [Paragraph(meta_line, cardMetaS)] + [""] * 4,
             ]
             if passengers:
                 for i, p in enumerate(passengers, 1):
@@ -3568,21 +3561,30 @@ def _build_orders_list_pdf(docs, label=""):
             nrows = len(rows)
             content = Table(rows, colWidths=[serial_w, name_w, age_w, sex_w, berth_w])
             content.setStyle(TableStyle([
+                # row 0: From -> To (card ka apna)
                 ("SPAN", (0, 0), (-1, 0)),
-                ("SPAN", (0, nrows - 1), (-1, nrows - 1)),
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef2ff")),
                 ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.HexColor("#c7d2fe")),
+                # row 1: Class (red) + Mob
+                ("SPAN", (0, 1), (-1, 1)),
+                ("BACKGROUND", (0, 1), (-1, 1), colors.white),
+                ("LINEBELOW", (0, 1), (-1, 1), 0.5, colors.HexColor("#e2e8f0")),
+                # footer: Total / Advance / Due
+                ("SPAN", (0, nrows - 1), (-1, nrows - 1)),
                 ("BACKGROUND", (0, nrows - 1), (-1, nrows - 1), colors.HexColor("#f8fafc")),
                 ("LINEABOVE", (0, nrows - 1), (-1, nrows - 1), 0.6,
                  colors.HexColor("#cbd5e1")),
-                ("LINEBELOW", (0, 1), (-1, nrows - 2), 0.3, colors.HexColor("#e2e8f0")),
+                # passengers
+                ("LINEBELOW", (0, 2), (-1, nrows - 2), 0.3, colors.HexColor("#e2e8f0")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 2),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 2),
                 ("TOPPADDING", (0, 0), (-1, -1), 1.6),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
                 ("TOPPADDING", (0, 0), (-1, 0), 2.4),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 2.4),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 1.2),
+                ("TOPPADDING", (0, 1), (-1, 1), 0.4),
+                ("BOTTOMPADDING", (0, 1), (-1, 1), 2.4),
                 ("TOPPADDING", (0, nrows - 1), (-1, nrows - 1), 3),
                 ("BOTTOMPADDING", (0, nrows - 1), (-1, nrows - 1), 3),
             ]))
