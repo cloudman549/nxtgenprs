@@ -245,5 +245,29 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=67"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=68"></script>
+<script>
+/* Self-heal: agar purana cached dashboard.js load ho gaya ho (List button
+   bind na hua ho), to page ko fresh URL se dobara kholo (max 2 baar). */
+(function () {
+  function heal() {
+    if (window.__orderListBound) return;
+    var btn = document.getElementById("downloadOrderListBtn");
+    if (!btn) return;
+    var tries = 0;
+    try { tries = parseInt(sessionStorage.getItem("olSelfHeal") || "0", 10) || 0; } catch (e) {}
+    if (tries >= 2) {
+      btn.addEventListener("click", function () {
+        alert("Page ka naya version load nahi hua. Browser me is site ka data clear karke dobara kholo.");
+      });
+      return;
+    }
+    try { sessionStorage.setItem("olSelfHeal", String(tries + 1)); } catch (e) {}
+    var base = location.pathname + location.search;
+    location.replace(base + (base.indexOf("?") === -1 ? "?" : "&") + "fresh=" + Date.now());
+  }
+  if (document.readyState === "complete") setTimeout(heal, 300);
+  else window.addEventListener("load", function () { setTimeout(heal, 300); });
+})();
+</script>
 {% endblock %}

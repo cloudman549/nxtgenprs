@@ -1183,6 +1183,7 @@
   // ---------------- Download Order List (train no. + class wise) ----------------
   var downloadOrderListBtn = document.getElementById("downloadOrderListBtn");
   if (downloadOrderListBtn) {
+    window.__orderListBound = true;
     downloadOrderListBtn.addEventListener("click", function () {
       var todayIso = localIso(new Date());
       var jd = orderJourneyDate ? orderJourneyDate.value : "";
@@ -1198,7 +1199,16 @@
         body: JSON.stringify({ ids: ids, label: label })
       })
         .then(function (r) {
-          if (!r.ok) return r.json().then(function (d) { throw new Error((d && d.error) || "PDF nahi bani."); });
+          if (!r.ok) {
+            return r.text().then(function (txt) {
+              var msg = "Server error (HTTP " + r.status + ").";
+              try {
+                var d = JSON.parse(txt);
+                if (d && d.error) msg = d.error;
+              } catch (e) { /* HTML error page */ }
+              throw new Error(msg);
+            });
+          }
           return r.blob();
         })
         .then(function (blob) {
@@ -1211,7 +1221,10 @@
           setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 1200);
           toast("Order List PDF download ho gayi.", "ok");
         })
-        .catch(function (err) { toast(err.message || "PDF nahi bani.", "err"); })
+        .catch(function (err) {
+          if (window.console && console.error) console.error("[order-list]", err);
+          toast((err && err.message) || "Order List PDF nahi bani.", "err");
+        })
         .finally(function () {
           downloadOrderListBtn.disabled = false;
           downloadOrderListBtn.textContent = "Download Order List";

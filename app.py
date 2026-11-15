@@ -551,6 +551,9 @@ def _perf_headers(resp):
         # Short cache for API responses
         if resp.status_code == 200 and request.method == "GET":
             resp.headers["Cache-Control"] = "private, max-age=10"
+    elif request.method == "GET" and resp.mimetype == "text/html":
+        # HTML pages kabhi stale na hon (deploy ke baad turant naya version)
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
     return resp
 
 
@@ -3485,7 +3488,7 @@ def _build_orders_list_pdf(docs, label=""):
 
         head_line = (
             from_txt + " to " + to_txt
-            + " &nbsp;&nbsp;&nbsp; " + _pdf_esc(train)
+            + " &nbsp;&nbsp;&nbsp; " + _pdf_esc(train.split("-")[0].strip() or train)
             + " &nbsp;&nbsp;&nbsp; <font color='#dc2626' size='15'><b>"
             + _pdf_esc(cls) + "</b></font>"
             + " &nbsp;&nbsp;&nbsp; " + date_txt
