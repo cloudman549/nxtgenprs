@@ -33,8 +33,8 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas as _canvas
 from reportlab.platypus import (BaseDocTemplate, Flowable, Frame, FrameBreak, KeepTogether,
-                                PageBreak, PageTemplate, Paragraph, SimpleDocTemplate,
-                                Spacer, Table, TableStyle)
+                                LongTable, PageBreak, PageTemplate, Paragraph,
+                                SimpleDocTemplate, Spacer, Table, TableStyle)
 from reportlab.platypus.flowables import KeepInFrame
 
 # --- PDF fonts (prettier TTF with safe fallback) ---
@@ -3336,11 +3336,17 @@ class _NumberedCanvas(_canvas.Canvas):
     def __init__(self, *args, **kwargs):
         self._page_header = kwargs.pop("page_header", "")
         self._saved_states = []
+        self._group_tags = []
         super().__init__(*args, **kwargs)
+
+    def add_group_tag(self, x, y, text):
+        """Page ke end par border line ke upar green group tag draw karne ke liye."""
+        self._group_tags.append((x, y, text))
 
     def showPage(self):
         self._saved_states.append(dict(self.__dict__))
         self._startPage()
+        self._group_tags = []
 
     def save(self):
         total = max(len(self._saved_states), 1)
@@ -3349,6 +3355,21 @@ class _NumberedCanvas(_canvas.Canvas):
             self._draw_page_chrome(total)
             super().showPage()
         super().save()
+
+    def _draw_group_tags(self):
+        for x, y, text in getattr(self, "_group_tags", []):
+            try:
+                tw = _pdfmetrics.stringWidth(text, _FONT_BOLD, 8)
+            except Exception:
+                tw = 36
+            self.saveState()
+            # border ki red line ko dhakne ke liye white mask
+            self.setFillColor(colors.white)
+            self.rect(x - tw / 2.0 - 5, y - 5.2, tw + 10, 10.4, stroke=0, fill=1)
+            self.setFillColor(colors.HexColor("#16a34a"))
+            self.setFont(_FONT_BOLD, 8)
+            self.drawCentredString(x, y - 2.8, text)
+            self.restoreState()
 
     def _draw_page_chrome(self, total):
         w, h = self._pagesize
@@ -3364,6 +3385,7 @@ class _NumberedCanvas(_canvas.Canvas):
         self.setLineWidth(0.6)
         self.line(12 * mm, h - 13.5 * mm, w - 12 * mm, h - 13.5 * mm)
         self.restoreState()
+        self._draw_group_tags()
 
 
 class _VerticalText(Flowable):
@@ -3400,17 +3422,52 @@ class _VerticalText(Flowable):
         c.restoreState()
 
 
+class _GroupTagHeader(Flowable):
+    """Group ka header draw karta hai + top border line par green 'Group N' tag.
+
+    Tag canvas ke page-end hook se draw hota hai (border line ke upar), isliye
+    white mask border ki line ko dhak leta hai aur text saaf dikhta hai."""
+
+    def __init__(self, inner, text, offset=6.0):
+        Flowable.__init__(self)
+        self.inner = inner
+        self.text = text
+        self.offset = offset
+
+    def wrap(self, availWidth, availHeight):
+        w, h = self.inner.wrap(availWidth, availHeight)
+        self.width, self.height = w, h
+        return w, h
+
+    def draw(self):
+        self.inner.drawOn(self.canv, 0, 0)
+        try:
+            x, y = self.canv.absolutePosition(self.width / 2.0,
+                                              self.height + self.offset)
+            add = getattr(self.canv, "add_group_tag", None)
+            if add:
+                add(x, y, self.text)
+        except Exception:
+            pass
+
+
 def _build_orders_list_pdf(docs, label=""):
-    """Train no. + class ke group me har order ka alag card (A4 par 2 columns).
+    """Train no. ke group me har order ka alag card (A4 par 2 columns).
+    Class sirf train number ke andar mix ho sakti hai (2A/3A/SL ek hi group).
     Card ke left me vertical red "Card N", passengers serial-wise (1., 2., ...),
     card ke neeche chhote font me Total / Advance / Due."""
     page_w, page_h = A4
     left_m = right_m = 12 * mm
-    content_w = page_w - left_m - right_m
+    # SimpleDocTemplate frame ka apna 6pt padding hota hai (dono taraf)
+    content_w = page_w - left_m - right_m - 12
     sub = f"Date: {label}" if label else "All Orders"
 
     gutter = 9
-    card_w = (content_w - gutter) / 2.0
+    box_border = 0.75         # ~1px red border (ek train ka ghera)
+    box_pad = 6               # border ke andar content ka gap
+    group_vpad = 6            # group box ke andar upar/neeche ka gap
+    usable_w = content_w - 2 * box_pad
+    card_w = (usable_w - gutter) / 2.0
     vlabel_w = 14
 
     def _money(v):
@@ -3431,13 +3488,11 @@ def _build_orders_list_pdf(docs, label=""):
     groups = OrderedDict()
     for d in sorted(docs, key=lambda x: (
         str(x.get("train") or "").strip(),
-        str(x.get("cls") or "").strip(),
         str(x.get("date") or "").strip(),
         str(x.get("created_at") or ""),
     )):
         train = str(d.get("train") or "-").strip() or "-"
-        cls = str(d.get("cls") or "-").strip() or "-"
-        groups.setdefault((train, cls), []).append(d)
+        groups.setdefault(train, []).append(d)
 
     gH = ParagraphStyle("olGH", fontName=_FONT_BOLD, fontSize=9.6, leading=19,
                         textColor=colors.HexColor("#0f172a"))
@@ -3466,7 +3521,7 @@ def _build_orders_list_pdf(docs, label=""):
                                textColor=colors.HexColor("#334155"))
 
     story = []
-    for (train, cls), group_docs in groups.items():
+    for group_no, (train, group_docs) in enumerate(groups.items(), 1):
         dates = []
         for d in group_docs:
             jd = _jdate(d.get("date"))
@@ -3484,7 +3539,7 @@ def _build_orders_list_pdf(docs, label=""):
 
         head_tbl = Table(
             [[Paragraph(head_line, gH)]],
-            colWidths=[content_w],
+            colWidths=[usable_w],
         )
         head_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#eef2ff")),
@@ -3519,10 +3574,11 @@ def _build_orders_list_pdf(docs, label=""):
             name_w = max(inner_w - serial_w - age_w - sex_w - berth_w, 70)
 
             mob = str(d.get("mobile") or "").strip()
+            card_cls = str(d.get("cls") or "-").strip() or "-"
             from_line = _pdf_esc(_stn(d.get("src"))) + " to " + _pdf_esc(_stn(d.get("dst")))
             meta_line = (
                 "<font color='#dc2626'>Class:</font> "
-                "<font color='#dc2626' size='11'><b>" + _pdf_esc(cls) + "</b></font>"
+                "<font color='#dc2626' size='11'><b>" + _pdf_esc(card_cls) + "</b></font>"
                 " &nbsp;&nbsp; Mob: " + (_pdf_esc(mob) if mob else "-")
             )
             rows = [
@@ -3622,14 +3678,24 @@ def _build_orders_list_pdf(docs, label=""):
             rt.hAlign = "LEFT"
             row_tables.append(rt)
 
-        if row_tables:
-            story.append(KeepTogether([head_tbl, Spacer(1, 4), row_tables[0]]))
-            for rt in row_tables[1:]:
-                story.append(Spacer(1, 4))
-                story.append(rt)
-        else:
-            story.append(head_tbl)
-        story.append(Spacer(1, 8))
+        # Ek train ke saare cards ek hi red border wale ghere me
+        group_rows = [[_GroupTagHeader(head_tbl, "Group %d" % group_no,
+                                      offset=group_vpad)]]
+        for rt in row_tables:
+            group_rows.append([rt])
+
+        group_tbl = LongTable(group_rows, colWidths=[content_w], repeatRows=1)
+        group_tbl.setStyle(TableStyle([
+            ("BOX", (0, 0), (-1, -1), box_border, colors.HexColor("#dc2626")),
+            ("LEFTPADDING", (0, 0), (-1, -1), box_pad),
+            ("RIGHTPADDING", (0, 0), (-1, -1), box_pad),
+            ("TOPPADDING", (0, 0), (-1, -1), group_vpad),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), group_vpad),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ]))
+        group_tbl.hAlign = "LEFT"
+        story.append(group_tbl)
+        story.append(Spacer(1, 12))
 
     if not story:
         story.append(Paragraph("Koi order nahi mila.", emptyS))
