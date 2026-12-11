@@ -3384,6 +3384,12 @@ class _NumberedCanvas(_canvas.Canvas):
         self.setStrokeColor(colors.HexColor("#cbd5e1"))
         self.setLineWidth(0.6)
         self.line(12 * mm, h - 13.5 * mm, w - 12 * mm, h - 13.5 * mm)
+        # Page ke beech me vertical red line (dono columns ke beech)
+        self.setStrokeColor(colors.HexColor("#dc2626"))
+        self.setLineWidth(0.75)  # ~1px
+        top_m = 17 * mm
+        bottom_m = 12 * mm
+        self.line(w / 2.0, bottom_m, w / 2.0, h - top_m)
         self.restoreState()
         self._draw_group_tags()
 
@@ -3451,24 +3457,48 @@ class _GroupTagHeader(Flowable):
             pass
 
 
+class _CircledNum(Flowable):
+    """Serial number ko gola (circle) me draw karta hai."""
+
+    def __init__(self, num, size=11.5, font_size=8.0, color="#334155"):
+        Flowable.__init__(self)
+        self.num = str(num)
+        self.width = size
+        self.height = size
+        self._fs = font_size
+        self._color = colors.HexColor(color)
+
+    def wrap(self, aw, ah):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        r = self.width / 2.0
+        c.saveState()
+        c.setLineWidth(0.75)
+        c.setStrokeColor(self._color)
+        c.setFillColor(self._color)
+        c.circle(r, self.height / 2.0, r - 0.6, stroke=1, fill=0)
+        c.setFont(_FONT_BOLD, self._fs)
+        c.drawCentredString(r, self.height / 2.0 - self._fs * 0.34, self.num)
+        c.restoreState()
+
+
 def _build_orders_list_pdf(docs, label=""):
-    """Train no. ke group me har order ka alag card (A4 par 2 columns).
-    Class sirf train number ke andar mix ho sakti hai (2A/3A/SL ek hi group).
-    Card ke left me vertical red "Card N", passengers serial-wise (1., 2., ...),
-    card ke neeche chhote font me Total / Advance / Due."""
+    """Order List - compact printed list.
+
+    Date sirf page header me ek baar; phir har train no. ek baar, uske neeche
+    FROM to TO ek baar, aur class ke hisaab se sirf class ka label (red).
+    Har order : 1. NAME  AGE+SEX  (serial 1 se), neeche mobile;
+                right side me ADV-/TOT-/DUE-.
+    """
     page_w, page_h = A4
     left_m = right_m = 12 * mm
-    # SimpleDocTemplate frame ka apna 6pt padding hota hai (dono taraf)
-    content_w = page_w - left_m - right_m - 12
-    sub = f"Date: {label}" if label else "All Orders"
-
-    gutter = 9
-    box_border = 0.75         # ~1px red border (ek train ka ghera)
-    box_pad = 6               # border ke andar content ka gap
-    group_vpad = 6            # group box ke andar upar/neeche ka gap
-    usable_w = content_w - 2 * box_pad
-    card_w = (usable_w - gutter) / 2.0
-    vlabel_w = 14
+    top_m = 17 * mm
+    bottom_m = 12 * mm
+    col_gap = 14
+    # A4 par do column (left/right) - ek page me do list sata hua
+    content_w = (page_w - left_m - right_m - col_gap) / 2.0
 
     def _money(v):
         try:
@@ -3485,18 +3515,6 @@ def _build_orders_list_pdf(docs, label=""):
             pass
         return str(dt_str or "-")
 
-    groups = OrderedDict()
-    for d in sorted(docs, key=lambda x: (
-        str(x.get("train") or "").strip(),
-        str(x.get("date") or "").strip(),
-        str(x.get("created_at") or ""),
-    )):
-        train = str(d.get("train") or "-").strip() or "-"
-        groups.setdefault(train, []).append(d)
-
-    gH = ParagraphStyle("olGH", fontName=_FONT_BOLD, fontSize=9.6, leading=19,
-                        textColor=colors.HexColor("#0f172a"))
-
     def _stn(v):
         """'NEW DELHI - NDLS' -> 'NDLS'."""
         s = str(v or "").strip().upper()
@@ -3507,246 +3525,256 @@ def _build_orders_list_pdf(docs, label=""):
             if code:
                 return code
         return s
-    paxNM = ParagraphStyle("olPN", fontName=_FONT_NORMAL, fontSize=7.6, leading=9.2,
+
+    def _cls_rank(c):
+        c = str(c or "").upper().strip()
+        order = {"3A": 0, "3AC": 0, "2A": 1, "2AC": 1, "1A": 2, "1AC": 2,
+                 "CC": 3, "EC": 3, "EA": 3, "SL": 4, "SLEEPER": 4, "2S": 5}
+        return (order.get(c, 9), c)
+
+    groups = OrderedDict()
+    for d in sorted(docs, key=lambda x: (
+        str(x.get("train") or "").strip(),
+        _cls_rank(x.get("cls")),
+        _stn(x.get("src")),
+        _stn(x.get("dst")),
+        str(x.get("date") or "").strip(),
+        str(x.get("created_at") or ""),
+    )):
+        train = str(d.get("train") or "-").strip() or "-"
+        cls = str(d.get("cls") or "-").strip() or "-"
+        groups.setdefault(train, OrderedDict()).setdefault(cls, []).append(d)
+
+    def _train_sort(kv):
+        _train, _cls_map = kv
+        best = min(_cls_rank(c)[0] for c in _cls_map)
+        pax = sum(len(x.get("passengers") or [])
+                  for ds in _cls_map.values() for x in ds)
+        orders = sum(len(ds) for ds in _cls_map.values())
+        return (best, -pax, -orders, _train)
+
+    # Ek hi train ke saare class ek saath; jis train me zyada passenger - wo upar
+    groups = OrderedDict(sorted(groups.items(), key=_train_sort))
+
+    headS = ParagraphStyle("olH", fontName=_FONT_BOLD, fontSize=12, leading=14.5,
                            textColor=colors.HexColor("#0f172a"))
-    paxCE = ParagraphStyle("olPC", fontName=_FONT_NORMAL, fontSize=7, leading=8.6,
-                           textColor=colors.HexColor("#334155"), alignment=1)
-    footS = ParagraphStyle("olFT", fontName=_FONT_BOLD, fontSize=6.8, leading=8.4,
-                           textColor=colors.HexColor("#334155"))
-    emptyS = ParagraphStyle("olEM", fontName=_FONT_ITALIC, fontSize=7.2, leading=9,
+    clsS = ParagraphStyle("olC", fontName=_FONT_BOLD, fontSize=12, leading=14.5,
+                          textColor=colors.HexColor("#dc2626"))
+    routeS = ParagraphStyle("olR", fontName=_FONT_BOLD, fontSize=8.8, leading=10.8,
+                            textColor=colors.HexColor("#475569"))
+    paxS = ParagraphStyle("olP", fontName=_FONT_NORMAL, fontSize=9, leading=11.2,
+                          textColor=colors.HexColor("#0f172a"))
+    mobS = ParagraphStyle("olM", fontName=_FONT_NORMAL, fontSize=9.8, leading=12.6,
+                          textColor=colors.HexColor("#475569"), alignment=TA_CENTER)
+    moneyS = ParagraphStyle("olQ", fontName=_FONT_BOLD, fontSize=9.2, leading=12,
+                            textColor=colors.HexColor("#eab308"), alignment=0)
+    emptyS = ParagraphStyle("olE", fontName=_FONT_ITALIC, fontSize=8, leading=10,
                             textColor=colors.HexColor("#64748b"))
-    cardFromS = ParagraphStyle("olCF", fontName=_FONT_BOLD, fontSize=8.4, leading=10,
-                               textColor=colors.HexColor("#0f172a"))
-    cardMetaS = ParagraphStyle("olCM", fontName=_FONT_NORMAL, fontSize=7.2, leading=13,
-                               textColor=colors.HexColor("#334155"))
 
     story = []
-    for group_no, (train, group_docs) in enumerate(groups.items(), 1):
-        dates = []
-        for d in group_docs:
-            jd = _jdate(d.get("date"))
-            if jd and jd != "-" and jd not in dates:
-                dates.append(jd)
-
-        date_txt = (_pdf_esc(", ".join(dates[:4])) + (" ..." if len(dates) > 4 else "")
-                    if dates else "-")
-
+    first_group = True
+    for train, cls_map in groups.items():
+        all_docs = [d for ds in cls_map.values() for d in ds]
         t_num = train.split("-")[0].strip() or train
-        t_name = train.split("-", 1)[1].strip() if "-" in train else ""
-        train_txt = _pdf_esc(t_num) + ((" &nbsp;&nbsp; " + _pdf_esc(t_name)) if t_name else "")
 
-        head_line = train_txt + " &nbsp;&nbsp;&nbsp;&nbsp; " + date_txt
+        # Route same ho to ek hi baar, alag-alag ho to route badalne par
+        srcs = {_stn(d.get("src")) for d in all_docs}
+        dsts = {_stn(d.get("dst")) for d in all_docs}
+        route_fixed = ""
+        if len(srcs) == 1 and len(dsts) == 1:
+            route_fixed = "%s to %s" % (next(iter(srcs)), next(iter(dsts)))
 
-        head_tbl = Table(
-            [[Paragraph(head_line, gH)]],
-            colWidths=[usable_w],
-        )
-        head_tbl.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#eef2ff")),
-            ("LINEBELOW", (0, 0), (-1, -1), 1.1, colors.HexColor("#1d4ed8")),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        head_tbl.hAlign = "LEFT"
+        first_route = ""
+        _d0 = all_docs[0]
+        _s0, _t0 = _stn(_d0.get("src")), _stn(_d0.get("dst"))
+        if _s0 and _t0:
+            first_route = "%s to %s" % (_s0, _t0)
 
-        cards = []
-        for card_no, d in enumerate(group_docs, 1):
-            passengers = d.get("passengers") or []
-            total = _money(d.get("total"))
-            pay = str(d.get("pay") or "").strip()
-            if pay == "Advanced":
-                adv = _money(d.get("adv_amount"))
-                due = max(total - adv, 0)
-            elif not pay:
-                adv = 0
-                due = total
+        # Left column ki width poore train ke sabse lambe text ke hisaab se
+        max_txt_w = 0.0
+        max_adv_w = 0.0
+        for d in all_docs:
+            _rw = route_fixed
+            if not _rw:
+                _rw = _stn(d.get("src")) + " to " + _stn(d.get("dst"))
+            max_txt_w = max(max_txt_w, _pdfmetrics.stringWidth(
+                _rw, _FONT_BOLD, 8.8))
+            for i, p in enumerate(d.get("passengers") or [], 1):
+                line = "%s  %s" % (
+                    str(p.get("name") or "-"),
+                    (str(p.get("age") or "").strip()
+                     + str(p.get("gender") or "").strip()).strip() or "-",
+                )
+                max_txt_w = max(max_txt_w, _pdfmetrics.stringWidth(
+                    line, _FONT_BOLD, 9) + 15)
+            mob_txt = str(d.get("mobile") or "").strip()
+            if mob_txt:
+                max_txt_w = max(max_txt_w, _pdfmetrics.stringWidth(
+                    mob_txt, _FONT_NORMAL, 9.8) + 10)
+            pay_chk = str(d.get("pay") or "").strip()
+            adv_chk = (_money(d.get("adv_amount"))
+                       if pay_chk == "Advanced" else 0)
+            max_adv_w = max(max_adv_w, _pdfmetrics.stringWidth(
+                "A-%s/-" % _inr(adv_chk), _FONT_BOLD, 9.2))
+        left_w = min(content_w * 0.70, max(content_w * 0.35, max_txt_w + 9))
+        money_w = content_w - left_w
+        # Advance price ke liye jagah kam na pade
+        need_money = max_adv_w + 24
+        if money_w < need_money:
+            left_w = max(content_w * 0.35, content_w - need_money)
+            money_w = content_w - left_w
+
+        first_cls = True
+        header_has_route = False
+        prev_route = ""
+        for cls, group_docs in cls_map.items():
+            if first_cls:
+                # Header: TRAIN NO  FROM to TO  CLASS - teeno ek hi line me
+                parts = [_pdf_esc(t_num)]
+                _hr = route_fixed or first_route
+                if _hr:
+                    parts.append("&nbsp;&nbsp;" + _pdf_esc(_hr))
+                    header_has_route = True
+                parts.append(
+                    "&nbsp;&nbsp;<font color='#dc2626'><b>"
+                    + _pdf_esc(cls) + "</b></font>"
+                )
+                head_par = Paragraph("".join(parts), headS)
+                prev_route = first_route if header_has_route else ""
+                first_cls = False
             else:
-                adv = 0
-                due = 0
+                # Same train - sirf class likho
+                head_par = Paragraph(_pdf_esc(cls), clsS)
 
-            inner_w = card_w - vlabel_w
-            serial_w = 16
-            age_w = 20
-            sex_w = 18
-            berth_w = 38
-            name_w = max(inner_w - serial_w - age_w - sex_w - berth_w, 70)
+            first_cls_blk = True
+            for d in group_docs:
+                total = _money(d.get("total"))
+                pay = str(d.get("pay") or "").strip()
+                if pay == "Advanced":
+                    adv = _money(d.get("adv_amount"))
+                elif not pay:
+                    adv = 0
+                else:
+                    adv = 0
 
-            mob = str(d.get("mobile") or "").strip()
-            card_cls = str(d.get("cls") or "-").strip() or "-"
-            from_line = _pdf_esc(_stn(d.get("src"))) + " to " + _pdf_esc(_stn(d.get("dst")))
-            meta_line = (
-                "<font color='#dc2626'>Class:</font> "
-                "<font color='#dc2626' size='11'><b>" + _pdf_esc(card_cls) + "</b></font>"
-                " &nbsp;&nbsp; Mob: " + (_pdf_esc(mob) if mob else "-")
-            )
-            rows = [
-                [Paragraph(from_line, cardFromS)] + [""] * 4,
-                [Paragraph(meta_line, cardMetaS)] + [""] * 4,
-            ]
-            if passengers:
-                for i, p in enumerate(passengers, 1):
-                    rows.append([
-                        Paragraph("%d." % i, paxCE),
-                        Paragraph("<b>" + _pdf_esc(str(p.get("name") or "-")) + "</b>", paxNM),
-                        Paragraph(_pdf_esc(str(p.get("age") or "-")), paxCE),
-                        Paragraph(_pdf_esc(str(p.get("gender") or "-")), paxCE),
-                        Paragraph(_pdf_esc(str(p.get("berth") or "-")), paxCE),
-                    ])
-            else:
-                rows.append([Paragraph("-", paxCE),
-                             Paragraph("No passengers saved", emptyS),
-                             Paragraph("-", paxCE), Paragraph("-", paxCE),
-                             Paragraph("-", paxCE)])
+                passengers = d.get("passengers") or []
+                mob = str(d.get("mobile") or "").strip()
+                left_rows = []
+                if not (header_has_route and route_fixed):
+                    if route_fixed:
+                        route_txt = route_fixed
+                    else:
+                        _rs, _rd = _stn(d.get("src")), _stn(d.get("dst"))
+                        route_txt = ("%s to %s" % (_rs, _rd)) if (_rs and _rd) else ""
+                    # Same route dobara nahi - sirf route badalne par line
+                    if route_txt and route_txt != prev_route:
+                        left_rows.append([Paragraph(_pdf_esc(route_txt), routeS)])
+                        prev_route = route_txt
+                if passengers:
+                    num_w = 12.5
+                    inner_w = left_w - 6 - num_w
+                    for i, p in enumerate(passengers, 1):
+                        name = _pdf_esc(str(p.get("name") or "-"))
+                        age = _pdf_esc(str(p.get("age") or "").strip())
+                        sex = _pdf_esc(str(p.get("gender") or "").strip())
+                        asx = (age + sex).strip() or "-"
+                        pax_line = Table(
+                            [[_CircledNum(i),
+                              Paragraph("<b>%s</b> &nbsp;&nbsp; %s"
+                                        % (name, asx), paxS)]],
+                            colWidths=[num_w, inner_w])
+                        pax_line.setStyle(TableStyle([
+                            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                            ("TOPPADDING", (0, 0), (-1, -1), 0),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ]))
+                        left_rows.append([pax_line])
+                else:
+                    left_rows.append([Paragraph("-", emptyS)])
+                left_rows.append([Paragraph(_pdf_esc(mob) if mob else "-", mobS)])
 
-            foot_txt = (
-                "<font color='#0f172a'>Total: <b>Rs.%s</b></font>"
-                " &nbsp;&nbsp; "
-                "<font color='#7c3aed'>Advance: <b>Rs.%s</b></font>"
-                " &nbsp;&nbsp; "
-                "<font color='%s'>Due: <b>Rs.%s</b></font>"
-            ) % (
-                _pdf_esc(_inr(total)),
-                _pdf_esc(_inr(adv)),
-                "#dc2626" if due > 0 else "#16a34a",
-                _pdf_esc(_inr(due)),
-            )
-            rows.append([Paragraph(foot_txt, footS)] + [""] * 4)
+                right_rows = [
+                    [Paragraph("A-%s/-" % _pdf_esc(_inr(adv)), moneyS)],
+                ]
 
-            nrows = len(rows)
-            content = Table(rows, colWidths=[serial_w, name_w, age_w, sex_w, berth_w])
-            content.setStyle(TableStyle([
-                # row 0: From -> To (card ka apna)
-                ("SPAN", (0, 0), (-1, 0)),
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eef2ff")),
-                ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.HexColor("#c7d2fe")),
-                # row 1: Class (red) + Mob
-                ("SPAN", (0, 1), (-1, 1)),
-                ("BACKGROUND", (0, 1), (-1, 1), colors.white),
-                ("LINEBELOW", (0, 1), (-1, 1), 0.5, colors.HexColor("#e2e8f0")),
-                # footer: Total / Advance / Due
-                ("SPAN", (0, nrows - 1), (-1, nrows - 1)),
-                ("BACKGROUND", (0, nrows - 1), (-1, nrows - 1), colors.HexColor("#f8fafc")),
-                ("LINEABOVE", (0, nrows - 1), (-1, nrows - 1), 0.6,
-                 colors.HexColor("#cbd5e1")),
-                # passengers
-                ("LINEBELOW", (0, 2), (-1, nrows - 2), 0.3, colors.HexColor("#e2e8f0")),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 2),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-                ("TOPPADDING", (0, 0), (-1, -1), 1.6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
-                ("TOPPADDING", (0, 0), (-1, 0), 2.4),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 1.2),
-                ("TOPPADDING", (0, 1), (-1, 1), 0.4),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 2.4),
-                ("TOPPADDING", (0, nrows - 1), (-1, nrows - 1), 3),
-                ("BOTTOMPADDING", (0, nrows - 1), (-1, nrows - 1), 3),
-            ]))
-            try:
-                ch = content.wrap(inner_w, 10 ** 9)[1]
-            except Exception:
-                ch = 60
-            vlabel = _VerticalText("Card %d" % card_no, vlabel_w, ch,
-                                   _FONT_BOLD, 8.2, colors.HexColor("#dc2626"))
-            card = Table([[vlabel, content]], colWidths=[vlabel_w, inner_w])
-            card.setStyle(TableStyle([
-                ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#94a3b8")),
-                ("BACKGROUND", (0, 0), (-1, -1), colors.white),
-                ("LEFTPADDING", (0, 0), (-1, -1), 2),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
-                ("TOPPADDING", (0, 0), (-1, -1), 2),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            card.hAlign = "LEFT"
-            cards.append(card)
+                left_tbl = Table(left_rows, colWidths=[left_w - 6])
+                left_tbl.setStyle(TableStyle([
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ]))
+                right_tbl = Table(right_rows, colWidths=[money_w - 16])
+                right_tbl.setStyle(TableStyle([
+                    ("LEFTPADDING", (0, 0), (-1, -1), 2),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ]))
 
-        row_tables = []
-        for i in range(0, len(cards), 2):
-            left = cards[i]
-            right = cards[i + 1] if i + 1 < len(cards) else ""
-            rt = Table([[left, "", right]], colWidths=[card_w, gutter, card_w])
-            rt.setStyle(TableStyle([
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ]))
-            rt.hAlign = "LEFT"
-            row_tables.append(rt)
+                blk = Table([[left_tbl, right_tbl]], colWidths=[left_w, money_w])
+                blk.setStyle(TableStyle([
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LINEBEFORE", (1, 0), (1, 0), 0.5, colors.HexColor("#cbd5e1")),
+                    ("LEFTPADDING", (0, 0), (0, 0), 4),
+                    ("LEFTPADDING", (1, 0), (1, 0), 14),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]))
 
-        # Ek train ke saare cards ek hi red border wale ghere me
-        group_rows = [[_GroupTagHeader(head_tbl, "Group %d" % group_no,
-                                      offset=group_vpad)]]
-        for rt in row_tables:
-            group_rows.append([rt])
-
-        group_tbl = LongTable(group_rows, colWidths=[content_w], repeatRows=1)
-        group_tbl.setStyle(TableStyle([
-            ("BOX", (0, 0), (-1, -1), box_border, colors.HexColor("#dc2626")),
-            ("LEFTPADDING", (0, 0), (-1, -1), box_pad),
-            ("RIGHTPADDING", (0, 0), (-1, -1), box_pad),
-            ("TOPPADDING", (0, 0), (-1, -1), group_vpad),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), group_vpad),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]))
-        group_tbl.hAlign = "LEFT"
-        story.append(group_tbl)
-        story.append(Spacer(1, 12))
+                if first_cls_blk:
+                    if first_group:
+                        story.append(KeepTogether([head_par, blk]))
+                    else:
+                        story.append(KeepTogether([Spacer(1, 5), head_par, blk]))
+                    first_cls_blk = False
+                    first_group = False
+                else:
+                    story.append(KeepTogether([blk]))
 
     if not story:
         story.append(Paragraph("Koi order nahi mila.", emptyS))
 
     buf = io.BytesIO()
-    title = "Order List" + (("  |  " + sub) if label else "")
-    doc = SimpleDocTemplate(
+    # Journey date poore PDF me sirf ek baar - page ke top par
+    if label:
+        shown = label
+    else:
+        seen = []
+        for d in docs:
+            jd = _jdate(d.get("date"))
+            if jd and jd not in seen:
+                seen.append(jd)
+        shown = ", ".join(seen[:3]) + (" ..." if len(seen) > 3 else "")
+    sub = f"Date: {shown}" if shown else "All Orders"
+    title = "Order List" + (("  |  " + sub) if shown else "")
+    frame_h = page_h - top_m - bottom_m
+    fx1 = left_m
+    fx2 = left_m + content_w + col_gap
+    frames = [
+        Frame(fx1, bottom_m, content_w, frame_h, id="col1",
+              leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0),
+        Frame(fx2, bottom_m, content_w, frame_h, id="col2",
+              leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0),
+    ]
+    doc = BaseDocTemplate(
         buf, pagesize=A4,
         leftMargin=left_m, rightMargin=right_m,
-        topMargin=17 * mm, bottomMargin=12 * mm,
+        topMargin=top_m, bottomMargin=bottom_m,
         title="Order List", author="NXTGen PRS",
     )
+    doc.addPageTemplates([PageTemplate(id="two-col", frames=frames)])
     doc.build(
         story,
         canvasmaker=lambda *a, **kw: _NumberedCanvas(*a, page_header=title, **kw),
     )
     buf.seek(0)
     return buf
-
-
-@app.route("/api/tickets/export", methods=["POST"])
-@login_required
-@csrf_protected
-def api_export_orders_pdf(user):
-    """Selected date ke saare orders ek hi PDF me (grouped) download karo."""
-    data = request.get_json(silent=True) or {}
-    ids = data.get("ids") or []
-    label = (data.get("label") or "").strip()
-    oids = []
-    for i in ids:
-        try:
-            oids.append(ObjectId(str(i)))
-        except (InvalidId, TypeError):
-            pass
-    if not oids:
-        return _json_error("Koi order select nahi hua.", 400)
-    try:
-        docs = list(tickets_col.find({"_id": {"$in": oids}}).sort("created_at", 1))
-    except PyMongoError:
-        logger.exception("Could not load tickets for export")
-        return _json_error("Orders load nahi ho sake.", 500)
-    docs = [d for d in docs if str(d.get("user_id")) == str(user["_id"]) or user.get("role") == "admin"]
-    if not docs:
-        return _json_error("Ek bhi order nahi mila.", 404)
-    try:
-        buf = _build_orders_pdf(docs, label)
-    except Exception:
-        logger.exception("PDF generation failed")
-        return _json_error("PDF ban nahi paayi.", 500)
-    fname = f"Orders-{label.strip().replace(chr(92), '').replace('/', '-') or 'All'}.pdf"
-    return send_file(buf, mimetype="application/pdf", download_name=fname, as_attachment=True, max_age=0)
 
 
 @app.route("/api/tickets/export-list", methods=["POST"])
